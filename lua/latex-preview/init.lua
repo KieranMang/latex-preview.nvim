@@ -9,10 +9,12 @@ M.config = {
   follow_cursor = false,      -- scroll the preview as the cursor moves
   precompile_preamble = true, -- much faster; pdflatex only
   shell_escape = false,       -- lets documents run programs (minted needs it)
+  dark_mode = false,          -- start with dark pages; press d in the browser to switch
   open_cmd = nil,             -- e.g. "open -a Firefox %s"; default browser if nil
 }
 
 local ns = vim.api.nvim_create_namespace("latex-preview")
+local flash_ns = vim.api.nvim_create_namespace("latex-preview-flash")
 local session
 
 function M.setup(opts) M.config = vim.tbl_deep_extend("force", M.config, opts or {}) end
@@ -66,12 +68,24 @@ end
 -- SyncTeX only knows lines. Use the clicked word and its neighbours to find
 -- the column, which matters when a paragraph is one long line.
 local function clicked_words(html, x, y)
-  local words, hit = {}, nil
+  local words, hit, box = {}, nil, nil
   for x0, y0, x1, y1, w in html:gmatch('<word xMin="([%d.-]+)" yMin="([%d.-]+)" xMax="([%d.-]+)" yMax="([%d.-]+)">(.-)</word>') do
     words[#words + 1] = w:gsub("&%w+;", ""):match("[%w\128-\255]+") or ""
-    if x >= tonumber(x0) - 1 and x <= tonumber(x1) + 1 and y >= tonumber(y0) and y <= tonumber(y1) then hit = #words end
+    x0, y0, x1, y1 = tonumber(x0), tonumber(y0), tonumber(x1), tonumber(y1)
+    if x >= x0 - 1 and x <= x1 + 1 and y >= y0 and y <= y1 then
+      hit, box = #words, { x = x0, y = y0, w = x1 - x0, h = y1 - y0 }
+    end
   end
-  if hit and words[hit] ~= "" then return words[hit], words[hit - 1] or "", words[hit + 1] or "" end
+  if hit then return box, words[hit], words[hit - 1] or "", words[hit + 1] or "" end
+end
+
+local function flash(buf, row, col, len)
+  vim.api.nvim_buf_clear_namespace(buf, flash_ns, 0, -1)
+  local id = vim.api.nvim_buf_set_extmark(buf, flash_ns, row - 1, col,
+    { end_col = col + len, hl_group = "LatexPreviewFlash", priority = 250 })
+  vim.defer_fn(function()
+    if vim.api.nvim_buf_is_valid(buf) then vim.api.nvim_buf_del_extmark(buf, flash_ns, id) end
+  end, 600)
 end
 
 local function locate(lines, line, word, prev, nxt)
@@ -97,10 +111,16 @@ local function jump(s, args)
   local n, x, y = tonumber(args.n), tonumber(args.x), tonumber(args.y)
   if not (r and n and x and y and r.pages[n]) then return end
   coroutine.wrap(function()
+    local t = Compiler.run({ "pdftotext", "-bbox", "-f", tostring(n), "-l", tostring(n), r.pdf, "-" }, { text = true })
+    if session ~= s then return end
+    local box, word, prev, nxt = clicked_words(t.stdout or "", x, y)
+    if box then
+      box.page = n
+      s.server:broadcast("flash", box)
+    end
     local o = Compiler.run({ "synctex", "edit", "-o", ("%d:%.2f:%.2f:%s"):format(n, x, y, r.pdf) }, { text = true })
     local input, line = (o.stdout or ""):match("Input:([^\n]+)\n"), (o.stdout or ""):match("\nLine:(%d+)")
     if not input or not line then return end
-    local t = Compiler.run({ "pdftotext", "-bbox", "-f", tostring(n), "-l", tostring(n), r.pdf, "-" }, { text = true })
     if session ~= s then return end
     local file = s.compiler:to_source(input)
     if not vim.uv.fs_stat(file) then return end
@@ -119,13 +139,15 @@ local function jump(s, args)
     end
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
     local row, col = math.max(1, math.min(tonumber(line), #lines)), nil
-    local word, prev, nxt = clicked_words(t.stdout or "", x, y)
-    if word then row, col = locate(lines, row, word, prev, nxt) end
+    if word and word ~= "" then row, col = locate(lines, row, word, prev, nxt) end
     vim.api.nvim_set_current_win(win)
     vim.cmd("normal! m'")
     vim.api.nvim_win_set_buf(win, buf)
     vim.api.nvim_win_set_cursor(win, { row, col or #lines[row]:match("^%s*") })
     vim.cmd("normal! zvzz")
+    -- Math and generated text have no matching word, so flash the whole line.
+    local indent = #lines[row]:match("^%s*")
+    if col then flash(buf, row, col, #word) else flash(buf, row, indent, #lines[row] - indent) end
   end)()
 end
 
@@ -169,7 +191,7 @@ function M.start()
     M.stop()
   end
 
-  local s = { follow = M.config.follow_cursor, timer = vim.uv.new_timer(), follow_timer = vim.uv.new_timer() }
+  local s = { follow = M.config.follow_cursor, dark = M.config.dark_mode, timer = vim.uv.new_timer(), follow_timer = vim.uv.new_timer() }
   session = s
   s.compiler = Compiler.new(main, M.config, {
     ready = function(r)
@@ -187,15 +209,20 @@ function M.start()
   })
   s.server = Server.new(function(path, args, reply)
     if path == "connected" then
+      reply("dark", { on = s.dark })
       if s.ready then reply("ready", { version = s.ready.version, pages = s.ready.pages, ms = s.ready.ms }) end
       if s.errors then reply("failed", s.errors) end
     elseif path == "" then
       local f = assert(io.open(vim.api.nvim_get_runtime_file("lua/latex-preview/page.html", false)[1], "rb"))
       local html = f:read("*a")
       f:close()
+      if s.dark then html = html:gsub("<html ", '<html class="dark" ', 1) end
       reply(200, "text/html; charset=utf-8", html)
     elseif path == "page" then
       serve_page(s, args, reply)
+    elseif path == "dark" then
+      reply(200, "text/plain", "ok")
+      M.toggle_dark()
     elseif path == "jump" then
       reply(200, "text/plain", "ok")
       jump(s, args)
@@ -204,6 +231,7 @@ function M.start()
     end
   end)
 
+  vim.api.nvim_set_hl(0, "LatexPreviewFlash", { link = "IncSearch", default = true })
   s.group = vim.api.nvim_create_augroup("LatexPreview", { clear = true })
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "TextChangedP", "BufWritePost" }, {
     group = s.group,
@@ -236,6 +264,13 @@ function M.toggle_follow()
   if not session then return warn("preview is not running") end
   session.follow = not session.follow
   vim.notify("latex-preview: follow cursor " .. (session.follow and "on" or "off"))
+end
+
+-- The state lives here, not in the page, so that reloading keeps it.
+function M.toggle_dark()
+  if not session then return warn("preview is not running") end
+  session.dark = not session.dark
+  session.server:broadcast("dark", { on = session.dark })
 end
 
 function M._session() return session end

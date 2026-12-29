@@ -5,7 +5,12 @@
   #pages { padding: 16px 0 48px; }
   .page { position: relative; margin: 0 auto 16px; background: #fff; box-shadow: 0 1px 6px #0006; cursor: pointer; }
   .page img { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; }
+  /* Inverting and then rotating the hue keeps colors recognizable. */
+  .dark body { background: #111; }
+  .dark .page { background: #1a1a1a; }
+  .dark .page img { filter: invert(.9) hue-rotate(180deg); }
   .mark { position: absolute; left: 0; right: 0; background: #ffd54a66; pointer-events: none; animation: fade 1.4s forwards; }
+  .flash { position: absolute; background: #ff9800a0; border-radius: 3px; pointer-events: none; animation: fade .7s forwards; }
   @keyframes fade { 40% { opacity: 1 } to { opacity: 0 } }
   #bar { position: fixed; right: 12px; bottom: 12px; max-width: 80vw; padding: 5px 10px; border-radius: 5px;
          background: #222d; color: #ddd; white-space: pre-wrap; }
@@ -92,6 +97,20 @@ events.addEventListener("scroll", e => {
   m.onanimationend = () => m.remove();
   p.el.append(m);
 });
+events.addEventListener("flash", e => {
+  const d = JSON.parse(e.data), p = pages[d.page - 1];
+  if (!p) return;
+  const m = document.createElement("div");
+  m.className = "flash";
+  // Percentages keep the box on the word if the page is resized meanwhile.
+  m.style.left = `calc(${d.x / p.w * 100}% - 2px)`; m.style.top = d.y / p.h * 100 + "%";
+  m.style.width = `calc(${d.w / p.w * 100}% + 4px)`; m.style.height = d.h / p.h * 100 + "%";
+  m.onanimationend = () => m.remove();
+  p.el.append(m);
+});
+events.addEventListener("dark", e => {
+  document.documentElement.classList.toggle("dark", JSON.parse(e.data).on);
+});
 events.addEventListener("stop", () => { events.close(); status("Preview stopped"); });
 events.onerror = () => status("Disconnected from Neovim", true);
 addEventListener("resize", layout);
@@ -100,6 +119,7 @@ addEventListener("keydown", e => {
   if (e.key === "+" || e.key === "=") zoom *= 1.15;
   else if (e.key === "-") zoom /= 1.15;
   else if (e.key === "0") zoom = 1;
+  else if (e.key === "d") return void fetch("dark").catch(() => {});
   else return;
   layout();
 });

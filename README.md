@@ -1,20 +1,74 @@
 # latex-preview.nvim
 
-Typst-style live preview for LaTeX in Neovim: updates as you type, without saving.
+Fully vibe-coded Typst-style live preview for LaTeX in Neovim: updates as you type, without saving.
 
-Needs Neovim 0.10+, a TeX distribution (`pdflatex`, `synctex`) and poppler (`pdftocairo`, `pdftotext`, `pdfinfo`).
+## Requirements
+
+- Neovim 0.10 or newer
+- A TeX distribution, such as [TeX Live](https://tug.org/texlive/) or [MacTeX](https://tug.org/mactex/)
+- [Poppler](https://poppler.freedesktop.org), explained below
+
+### What is Poppler, and why is it needed?
+
+LaTeX produces a PDF. Poppler is a free set of small command-line tools for reading PDFs, and this plugin uses three of them:
+
+| Tool | What the plugin uses it for |
+| --- | --- |
+| `pdftocairo` | Turns each page into an image the browser can show |
+| `pdftotext` | Finds which word you clicked |
+| `pdfinfo` | Reads the number and size of the pages |
+
+To install poppler:
+
+| System | Command |
+| --- | --- |
+| macOS (Homebrew) | `brew install poppler` |
+| Debian, Ubuntu | `sudo apt install poppler-utils` |
+| Fedora | `sudo dnf install poppler-utils` |
+| Arch | `sudo pacman -S poppler` |
+
+To check that it worked, run `pdftocairo -v`. It should print a version number.
 
 ## Install
 
-With [lazy.nvim](https://github.com/folke/lazy.nvim):
+### vim.pack
+
+Built into Neovim 0.12 and newer.
+
+```lua
+vim.pack.add({ "https://github.com/KieranMang/latex-preview.nvim" })
+```
+
+### lazy.nvim
 
 ```lua
 { "KieranMang/latex-preview.nvim", ft = "tex", opts = {} }
 ```
 
-Any other plugin manager works too; calling `require("latex-preview").setup({})` is optional.
+### packer.nvim
 
-Poppler: `brew install poppler` on macOS, `apt install poppler-utils` on Debian and Ubuntu.
+```lua
+use("KieranMang/latex-preview.nvim")
+```
+
+### mini.deps
+
+```lua
+MiniDeps.add("KieranMang/latex-preview.nvim")
+```
+
+### vim-plug
+
+```vim
+Plug 'KieranMang/latex-preview.nvim'
+```
+
+### No plugin manager
+
+```sh
+git clone https://github.com/KieranMang/latex-preview.nvim \
+  ~/.local/share/nvim/site/pack/plugins/start/latex-preview.nvim
+```
 
 ## Use
 
@@ -26,23 +80,26 @@ Open a `.tex` file and run `:LatexPreview`.
 | `:LatexPreviewStop` | Stop |
 | `:LatexPreviewSync` | Scroll the preview to the cursor |
 | `:LatexPreviewFollowToggle` | Follow the cursor as it moves |
+| `:LatexPreviewDarkToggle` | Switch dark mode on or off |
 
-Click the preview to jump to the source. `+`, `-` and `0` zoom.
+Click a word in the preview to jump to it in the source. The word flashes briefly in both places; change the color in
+Neovim with the `LatexPreviewFlash` highlight group.
+
+In the browser, `+` and `-` zoom, and `0` resets it. Press `d` for dark mode.
 
 ## Options
 
-The defaults:
-
 ```lua
-opts = {
+require("latex-preview").setup({
   engine = "pdflatex",        -- overridden by "% !TEX program = ..." or use of fontspec
   debounce = 150,             -- ms of quiet before compiling
   timeout = 60000,            -- ms before a build is killed
   follow_cursor = false,      -- scroll the preview as the cursor moves
   precompile_preamble = true, -- much faster; pdflatex only
   shell_escape = false,       -- lets documents run programs (minted needs it)
+  dark_mode = false,          -- start with dark pages; press d in the browser to switch
   open_cmd = nil,             -- e.g. "firefox %s"; default browser if nil
-}
+})
 ```
 
 ## How it works

@@ -83,8 +83,22 @@ check("click jumps to exact word", f == "main.tex" and w == "zebras", f .. " " .
 f, w = click("walruses", 2)
 check("click jumps into included file", f == "second.tex" and w == "walruses", f .. " " .. w)
 
-local got
+local box, marked
 local real = s.server.broadcast
+s.server.broadcast = function(self, ev, data) if ev == "flash" then box = data end return real(self, ev, data) end
+local set = vim.api.nvim_buf_set_extmark
+vim.api.nvim_buf_set_extmark = function(b, n, l, c, o)
+  if o.hl_group == "LatexPreviewFlash" then marked = vim.api.nvim_buf_get_text(b, l, c, l, o.end_col, {})[1] end
+  return set(b, n, l, c, o)
+end
+click("walruses", 2)
+vim.api.nvim_buf_set_extmark = set
+check("click flashes the word in the preview", box and box.page == 2 and box.w > 10, box and vim.inspect(box):gsub("%s+", " "))
+check("click flashes the word in Neovim", marked == "walruses", marked)
+local left = vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_get_namespaces()["latex-preview-flash"], 0, -1, {})
+check("flash is removed", #left == 0)
+
+local got
 s.server.broadcast = function(self, ev, data) if ev == "scroll" then got = data end return real(self, ev, data) end
 P.sync()
 vim.wait(3000, function() return got end)
@@ -97,10 +111,20 @@ vim.wait(3000, function() return got end)
 check("forward sync from main file", got and got.page == 1)
 
 check("page is served as SVG", aget(s.server.url .. "page?n=1&v=1"):find("<svg", 1, true) ~= nil)
+check("light by default", not aget(s.server.url):find('class="dark"', 1, true))
+vim.cmd("runtime plugin/latex-preview.lua")
+vim.cmd("LatexPreviewDarkToggle")
+check("dark toggle command, kept on reload", aget(s.server.url):find('class="dark"', 1, true) ~= nil)
+aget(s.server.url .. "dark")
+check("d key switches the same setting", s.dark == false and not aget(s.server.url):find('class="dark"', 1, true))
 check("wrong token refused", aget(("http://127.0.0.1:%d/nope/"):format(s.server.port)):match("404$") ~= nil)
 check("wrong host refused", aget((s.server.url:gsub("127.0.0.1", "localhost"))):match("404$") ~= nil)
 P.stop()
 check("stops", P._session() == nil)
+P.config.dark_mode = true
+P.start()
+check("dark_mode option", aget(P._session().server.url):find('class="dark"', 1, true) ~= nil)
+P.stop()
 end
 
 local tmp = vim.fn.tempname() .. " dir"
