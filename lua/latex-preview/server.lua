@@ -24,6 +24,7 @@ end
 function S:accept()
   local sock = assert(uv.new_tcp())
   self.tcp:accept(sock)
+  pcall(sock.nodelay, sock, true)
   local buf, handled = "", false
   sock:read_start(function(err, chunk)
     if err or not chunk then
@@ -68,7 +69,21 @@ function S:push(sock, event, data)
 end
 
 function S:broadcast(event, data)
-  for sock in pairs(self.streams) do self:push(sock, event, data) end
+  if not next(self.streams) then return end
+  local frame = ("event: %s\ndata: %s\n\n"):format(event, vim.json.encode(data))
+  for sock in pairs(self.streams) do
+    if not sock:is_closing() then sock:write(frame) end
+  end
+end
+
+-- Stream raw multi-line SSE data without JSON-escaping large SVG payloads.
+function S:broadcast_page(version, page, svg)
+  if not next(self.streams) then return end
+  local frame = "event: page\ndata: " .. tostring(version) .. " " .. tostring(page)
+    .. "\ndata: " .. svg:gsub("\r?\n", "\ndata: ") .. "\n\n"
+  for sock in pairs(self.streams) do
+    if not sock:is_closing() then sock:write(frame) end
+  end
 end
 
 function S:stop()

@@ -92,7 +92,7 @@ In the browser, `+` and `-` zoom, and `0` resets it. Press `d` for dark mode.
 ```lua
 require("latex-preview").setup({
   engine = "pdflatex",        -- overridden by "% !TEX program = ..." or use of fontspec
-  debounce = 150,             -- ms of quiet before compiling
+  debounce = 15,              -- ms of quiet before compiling (leading-edge when idle)
   timeout = 60000,            -- ms before a build is killed
   follow_cursor = false,      -- scroll the preview as the cursor moves
   precompile_preamble = true, -- much faster; pdflatex only
@@ -105,13 +105,17 @@ require("latex-preview").setup({
 ## How it works
 
 Unsaved buffers are copied to a private directory under `stdpath("cache")` and compiled there, so nothing is written
-to your project. The preamble is precompiled into a format file (pdfLaTeX only). If a build fails, the last good pages
-stay up and the error is shown in the page and as a diagnostic.
+to your project. For pdfLaTeX and LuaLaTeX, a small pool of pre-warmed engine workers waits on `stdin` after loading
+the preamble (precompiled into a `.fmt` on pdfLaTeX and reused across restarts) and, on long documents, the prefix
+before the edited region (substituting measured `tikzpicture` blocks and splitting inside large `\input` files). Hot
+pdfLaTeX previews skip Type 1 font subsetting and `ls-R` scans, while a cancellable background pass produces the
+settled standalone PDF with up-to-date cross-references, contents, and bibliography. Pages are rendered to SVG by a
+persistent Poppler+Cairo FFI worker when available (falling back to `pdftocairo`) and pushed directly over SSE. If a
+build fails, the last good pages stay up and the error is shown in the page and as a diagnostic.
 
 ## Limits
 
-- Every edit recompiles the whole document body, so long documents update more slowly.
-- LuaLaTeX and XeLaTeX work without the precompiled preamble, so they are slower.
+- XeLaTeX works without the precompiled preamble or warm worker pool, and LuaLaTeX warms up more slowly between rapid bursts than pdfLaTeX.
 - Links inside the PDF are not clickable.
 - `minted` and similar need `shell_escape = true`, which lets the document run programs.
 - Unsaved edits to a file included as `./name` may only appear once saved.
@@ -119,7 +123,7 @@ stay up and the error is shown in the page and as a diagnostic.
 
 ## Test
 
-    nvim --clean --headless -u NONE -l tests/run.lua [core|biblatex|lualatex]
+    nvim --clean --headless -u NONE -l tests/run.lua [core|biblatex|lualatex|fast]
 
 ## License
 

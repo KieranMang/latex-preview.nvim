@@ -1,10 +1,11 @@
 local Compiler = require("latex-preview.compiler")
+local Renderer = require("latex-preview.renderer")
 local Server = require("latex-preview.server")
 local M = {}
 
 M.config = {
   engine = "pdflatex",        -- overridden by "% !TEX program = ..." or use of fontspec
-  debounce = 150,             -- ms of quiet before compiling
+  debounce = 15,              -- ms of quiet before compiling
   timeout = 60000,            -- ms before a build is killed
   follow_cursor = false,      -- scroll the preview as the cursor moves
   precompile_preamble = true, -- much faster; pdflatex only
@@ -56,13 +57,70 @@ local function show_errors(errs)
   for b, d in pairs(by_buf) do vim.diagnostic.set(ns, b, d) end
 end
 
+local function page_source(r, n)
+  if r.page_sources and r.page_sources[n] then return r.page_sources[n] end
+  return { pdf = r.pdf, page = n, synctex_offset = 0, main_build_path = r.main_build_path }
+end
+
+local function prune_svg_cache(s, r)
+  local live_pdfs = { [r.pdf] = true }
+  if r.patch and r.patch.pdf then live_pdfs[r.patch.pdf] = true end
+  for k in pairs(s.svg_by_source) do
+    local pdf = k:match("^(.*):%d+$")
+    if not live_pdfs[pdf] then s.svg_by_source[k] = nil end
+  end
+end
+
+local function render_page(s, r, n, cb)
+  if not r or not r.pages[n] then
+    if cb then cb(404, "text/plain", "no such page") end
+    return
+  end
+  r.svg_cache = r.svg_cache or {}
+  local entry = r.svg_cache[n]
+  if entry then
+    if entry.svg then
+      if cb then cb(200, "image/svg+xml", entry.svg) end
+      return
+    elseif entry.err then
+      if cb then cb(500, "text/plain", entry.err) end
+      return
+    else
+      if cb then entry.waiters[#entry.waiters + 1] = cb end
+      return
+    end
+  end
+
+  local src = page_source(r, n)
+  local key = src.pdf .. ":" .. src.page
+  local cached = s.svg_by_source[key]
+  if cached then
+    r.svg_cache[n] = { svg = cached }
+    if cb then cb(200, "image/svg+xml", cached) end
+    return
+  end
+
+  entry = { waiters = cb and { cb } or {} }
+  r.svg_cache[n] = entry
+  s.renderer:render(src.pdf, src.page, function(ok, out)
+    local waiters = entry.waiters or {}
+    entry.waiters = nil
+    if not ok then
+      entry.err = out or ""
+      for _, fn in ipairs(waiters) do fn(500, "text/plain", entry.err) end
+    else
+      entry.svg = out
+      if session == s then s.svg_by_source[key] = out end
+      for _, fn in ipairs(waiters) do fn(200, "image/svg+xml", out) end
+    end
+  end)
+end
+
 local function serve_page(s, args, reply)
   local r, n = s.ready, tonumber(args.n)
   if not r or not n or n % 1 ~= 0 or not r.pages[n] then return reply(404, "text/plain", "no such page") end
-  vim.system({ "pdftocairo", "-svg", "-f", tostring(n), "-l", tostring(n), r.pdf, "-" }, {}, vim.schedule_wrap(function(o)
-    if o.code ~= 0 then return reply(500, "text/plain", o.stderr or "") end
-    reply(200, "image/svg+xml", o.stdout)
-  end))
+  s.last_page = n
+  render_page(s, r, n, reply)
 end
 
 -- SyncTeX only knows lines. Use the clicked word and its neighbours to find
@@ -110,15 +168,18 @@ local function jump(s, args)
   local r = s.ready
   local n, x, y = tonumber(args.n), tonumber(args.x), tonumber(args.y)
   if not (r and n and x and y and r.pages[n]) then return end
+  local src = page_source(r, n)
   coroutine.wrap(function()
-    local t = Compiler.run({ "pdftotext", "-bbox", "-f", tostring(n), "-l", tostring(n), r.pdf, "-" }, { text = true })
+    local popts = { text = true }
+    if s.compiler.fonts_conf then popts.env = { FONTCONFIG_FILE = s.compiler.fonts_conf } end
+    local t = Compiler.run({ "pdftotext", "-bbox", "-f", tostring(src.page), "-l", tostring(src.page), src.pdf, "-" }, popts)
     if session ~= s then return end
     local box, word, prev, nxt = clicked_words(t.stdout or "", x, y)
     if box then
       box.page = n
       s.server:broadcast("flash", box)
     end
-    local o = Compiler.run({ "synctex", "edit", "-o", ("%d:%.2f:%.2f:%s"):format(n, x, y, r.pdf) }, { text = true })
+    local o = Compiler.run({ "synctex", "edit", "-o", ("%d:%.2f:%.2f:%s"):format(src.page, x, y, src.pdf) }, { text = true })
     local input, line = (o.stdout or ""):match("Input:([^\n]+)\n"), (o.stdout or ""):match("\nLine:(%d+)")
     if not input or not line then return end
     if session ~= s then return end
@@ -155,14 +216,26 @@ local function forward(s)
   local r, file = s.ready, vim.api.nvim_buf_get_name(0)
   if not r or file == "" or vim.bo.buftype ~= "" then return end
   local pos = vim.api.nvim_win_get_cursor(0)
-  local arg = ("%d:%d:%s"):format(pos[1], pos[2] + 1, s.compiler:to_build(file))
-  vim.system({ "synctex", "view", "-i", arg, "-o", r.pdf }, { text = true }, vim.schedule_wrap(function(o)
-    local out = o.stdout or ""
-    local page, y, h = out:match("\nPage:(%d+)"), out:match("\nv:([%d.-]+)"), out:match("\nH:([%d.-]+)")
-    if page and y and session == s then
-      s.server:broadcast("scroll", { page = tonumber(page), y = tonumber(y), h = tonumber(h) or 10 })
-    end
-  end))
+  local function query(pdf, main_bp, sub_map, offset, fallback)
+    local arg = ("%d:%d:%s"):format(pos[1], pos[2] + 1, s.compiler:to_build(file, main_bp, sub_map))
+    vim.system({ "synctex", "view", "-i", arg, "-o", pdf }, { text = true }, vim.schedule_wrap(function(o)
+      if session ~= s then return end
+      local out = o.stdout or ""
+      local page, y, h = out:match("\nPage:(%d+)"), out:match("\nv:([%d.-]+)"), out:match("\nH:([%d.-]+)")
+      if page and y then
+        s.server:broadcast("scroll", { page = tonumber(page) + offset, y = tonumber(y), h = tonumber(h) or 10 })
+      elseif fallback then
+        fallback()
+      end
+    end))
+  end
+  if r.patch and r.patch.pdf then
+    query(r.patch.pdf, r.patch.main_build_path, r.patch.sub_build_map, r.patch.synctex_offset, function()
+      query(r.pdf, r.main_build_path, nil, 0)
+    end)
+  else
+    query(r.pdf, r.main_build_path, nil, 0)
+  end
 end
 
 function M.stop()
@@ -174,6 +247,7 @@ function M.stop()
   s.timer:close()
   s.follow_timer:close()
   s.compiler:stop()
+  if s.renderer then s.renderer:stop() end
   s.server:stop()
   vim.diagnostic.reset(ns)
 end
@@ -191,14 +265,39 @@ function M.start()
     M.stop()
   end
 
-  local s = { follow = M.config.follow_cursor, dark = M.config.dark_mode, timer = vim.uv.new_timer(), follow_timer = vim.uv.new_timer() }
+  local s = {
+    follow = M.config.follow_cursor,
+    dark = M.config.dark_mode,
+    timer = vim.uv.new_timer(),
+    follow_timer = vim.uv.new_timer(),
+    svg_by_source = {},
+  }
   session = s
   s.compiler = Compiler.new(main, M.config, {
     ready = function(r)
       if session ~= s then return end
       s.ready, s.errors = r, nil
       vim.diagnostic.reset(ns)
-      s.server:broadcast("ready", { version = r.version, pages = r.pages, ms = r.ms })
+      prune_svg_cache(s, r)
+      -- Eagerly pre-render the edited page (and last viewed page if different)
+      -- and push the finished SVG directly over SSE to skip an HTTP round-trip.
+      local eager, pushed = {}, {}
+      if r.edit_page and r.pages[r.edit_page] then eager[r.edit_page] = true end
+      if s.last_page and r.pages[s.last_page] then eager[s.last_page] = true end
+      for pg in pairs(eager) do pushed[#pushed + 1] = pg end
+      s.server:broadcast("ready", { version = r.version, pages = r.pages, ms = r.ms, pushed = pushed, settle = r.settle })
+      for _, pg in ipairs(pushed) do
+        render_page(s, r, pg, function(code, _, body)
+          if code == 200 and session == s and s.ready == r then
+            s.server:broadcast_page(r.version, pg, body)
+          end
+        end)
+      end
+    end,
+    fontconfig = function(path, sig)
+      if session == s and s.renderer then
+        s.renderer:set_fontconfig(path, sig)
+      end
     end,
     failed = function(errs)
       if session ~= s then return end
@@ -207,6 +306,7 @@ function M.start()
       s.server:broadcast("failed", errs)
     end,
   })
+  s.renderer = Renderer.new(s.compiler.dir, s.compiler.fonts_conf)
   s.server = Server.new(function(path, args, reply)
     if path == "connected" then
       reply("dark", { on = s.dark })
@@ -238,13 +338,41 @@ function M.start()
     callback = function(a)
       local name = vim.api.nvim_buf_get_name(a.buf)
       if vim.bo[a.buf].buftype ~= "" or name == "" then return end
-      if not s.compiler:contains(vim.uv.fs_realpath(name) or name) then return end
-      s.timer:start(M.config.debounce, 0, vim.schedule_wrap(function() s.compiler:request() end))
+      local real_path = vim.uv.fs_realpath(name) or name
+      if not s.compiler:contains(real_path) then return end
+      local line
+      if vim.api.nvim_get_current_buf() == a.buf then
+        line = vim.api.nvim_win_get_cursor(0)[1]
+      end
+      if a.event == "BufWritePost" then s.compiler:bump_overlay_seq() end
+      s.compiler:note_edit(real_path, line)
+      local delay = M.config.debounce or 0
+      local now = vim.uv.hrtime()
+      local quiet = not s.last_trigger_ns or ((now - s.last_trigger_ns) / 1e6 >= delay)
+      local idle_for_fast = (not s.compiler.busy) or s.compiler.waiting_settle or s.compiler.settling
+      -- Leading-edge trigger when idle (or only settling) so single edits and normal-cadence
+      -- typing pay 0 ms debounce wait; rapid bursts coalesce on the trailing edge.
+      if delay <= 0 or (quiet and idle_for_fast and s.compiler:can_use_fast()) then
+        s.timer:stop()
+        s.last_trigger_ns = now
+        s.compiler:request()
+      else
+        s.timer:start(delay, 0, vim.schedule_wrap(function()
+          if session == s then
+            s.last_trigger_ns = vim.uv.hrtime()
+            s.compiler:request()
+          end
+        end))
+      end
     end,
   })
-  vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI" }, {
+  vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "BufEnter" }, {
     group = s.group,
-    callback = function()
+    callback = function(a)
+      local name = vim.api.nvim_buf_get_name(a.buf)
+      if name ~= "" and vim.bo[a.buf].buftype == "" and vim.api.nvim_get_current_buf() == a.buf then
+        s.compiler:note_cursor(vim.uv.fs_realpath(name) or name, vim.api.nvim_win_get_cursor(0)[1])
+      end
       if not s.follow then return end
       s.follow_timer:start(120, 0, vim.schedule_wrap(function()
         if session == s and s.follow then forward(s) end
@@ -252,6 +380,10 @@ function M.start()
     end,
   })
   vim.api.nvim_create_autocmd("VimLeavePre", { group = s.group, callback = M.stop })
+  local cur_name = vim.api.nvim_buf_get_name(0)
+  if cur_name ~= "" then
+    s.compiler:note_cursor(vim.uv.fs_realpath(cur_name) or cur_name, vim.api.nvim_win_get_cursor(0)[1])
+  end
   s.compiler:request()
   open_browser(s.server.url)
 end

@@ -35,24 +35,30 @@ const seen = new IntersectionObserver(es => {
   for (const e of es) { const p = e.target.page; p.near = e.isIntersecting; refresh(p); }
 }, { rootMargin: "800px" });
 
+async function applySvg(p, svg, want) {
+  if (want < (p.shown || 0)) return;
+  if (p.pushTimer) { clearTimeout(p.pushTimer); p.pushTimer = null; }
+  if (svg !== p.svg) {
+    const img = new Image(), url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+    img.draggable = false; img.alt = ""; img.src = url;
+    await img.decode();
+    if (want < (p.shown || 0)) { URL.revokeObjectURL(url); return; }
+    p.el.querySelector("img")?.remove();
+    p.el.prepend(img);
+    if (p.url) URL.revokeObjectURL(p.url);
+    p.url = url; p.svg = svg;
+  }
+  p.shown = want;
+}
+
 async function refresh(p) {
-  if (!p.near || p.shown === version || p.loading) return;
+  if (!p.near || p.shown === version || p.loading || p.awaitPush === version) return;
   p.loading = true;
   const want = version;
   try {
     const r = await fetch(`page?n=${pages.indexOf(p) + 1}&v=${want}`);
     if (r.ok) {
-      const svg = await r.text();
-      if (svg !== p.svg) {
-        const img = new Image(), url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-        img.draggable = false; img.alt = ""; img.src = url;
-        await img.decode();
-        p.el.querySelector("img")?.remove();
-        p.el.prepend(img);
-        if (p.url) URL.revokeObjectURL(p.url);
-        p.url = url; p.svg = svg;
-      }
-      p.shown = want;
+      await applySvg(p, await r.text(), want);
     }
   } catch (e) { console.warn(e); }
   p.loading = false;
@@ -79,8 +85,34 @@ events.addEventListener("ready", e => {
   while (pages.length < d.pages.length) addPage();
   while (pages.length > d.pages.length) { const p = pages.pop(); seen.unobserve(p.el); p.el.remove(); }
   d.pages.forEach(([w, h], i) => { pages[i].w = w; pages[i].h = h; });
-  layout(); pages.forEach(refresh);
-  status(`${d.ms} ms`);
+  const pushed = new Set(d.pushed || []);
+  layout();
+  pages.forEach((p, i) => {
+    if (p.pushTimer) { clearTimeout(p.pushTimer); p.pushTimer = null; }
+    if (p.near && pushed.has(i + 1)) {
+      p.awaitPush = version;
+      const want = version;
+      p.pushTimer = setTimeout(() => {
+        if (p.awaitPush === want) { p.awaitPush = 0; refresh(p); }
+      }, 250);
+    } else {
+      p.awaitPush = 0;
+      refresh(p);
+    }
+  });
+  if (!d.settle || bar.classList.contains("error") || bar.textContent === "Compiling…") {
+    status(`${d.ms} ms`);
+  }
+});
+events.addEventListener("page", e => {
+  const nl = e.data.indexOf("\n");
+  if (nl < 0) return;
+  const parts = e.data.slice(0, nl).split(" ");
+  const ver = Number(parts[0]), pg = Number(parts[1]), svg = e.data.slice(nl + 1);
+  const p = pages[pg - 1];
+  if (!p || ver < version) return;
+  p.awaitPush = 0;
+  if (p.near) applySvg(p, svg, ver).catch(err => console.warn(err));
 });
 events.addEventListener("failed", e => {
   const d = JSON.parse(e.data)[0];
