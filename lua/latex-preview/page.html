@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>LaTeX preview</title>
+<style>
+  body { margin: 0; background: #55585c; font: 13px/1.4 system-ui, sans-serif; }
+  #pages { padding: 16px 0 48px; }
+  .page { position: relative; margin: 0 auto 16px; background: #fff; box-shadow: 0 1px 6px #0006; cursor: pointer; }
+  .page img { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; }
+  .mark { position: absolute; left: 0; right: 0; background: #ffd54a66; pointer-events: none; animation: fade 1.4s forwards; }
+  @keyframes fade { 40% { opacity: 1 } to { opacity: 0 } }
+  #bar { position: fixed; right: 12px; bottom: 12px; max-width: 80vw; padding: 5px 10px; border-radius: 5px;
+         background: #222d; color: #ddd; white-space: pre-wrap; }
+  #bar.error { background: #8f1d1d; color: #fff; }
+</style></head><body>
+<div id="pages"></div><div id="bar" role="status">Compiling…</div>
+<script>
+const root = document.getElementById("pages"), bar = document.getElementById("bar");
+let version = 0, zoom = 1, pages = [];
+
+function layout() {
+  const widest = Math.max(...pages.map(p => p.w), 1);
+  const scale = Math.min((innerWidth - 32) / widest, 1.5) * zoom;
+  for (const p of pages) {
+    p.el.style.width = p.w * scale + "px";
+    p.el.style.height = p.h * scale + "px";
+  }
+}
+// Only pages near the viewport are rendered. The old image stays until the new
+// one has decoded, so updates do not flash.
+const seen = new IntersectionObserver(es => {
+  for (const e of es) { const p = e.target.page; p.near = e.isIntersecting; refresh(p); }
+}, { rootMargin: "800px" });
+
+async function refresh(p) {
+  if (!p.near || p.shown === version || p.loading) return;
+  p.loading = true;
+  const want = version;
+  try {
+    const r = await fetch(`page?n=${pages.indexOf(p) + 1}&v=${want}`);
+    if (r.ok) {
+      const svg = await r.text();
+      if (svg !== p.svg) {
+        const img = new Image(), url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+        img.draggable = false; img.alt = ""; img.src = url;
+        await img.decode();
+        p.el.querySelector("img")?.remove();
+        p.el.prepend(img);
+        if (p.url) URL.revokeObjectURL(p.url);
+        p.url = url; p.svg = svg;
+      }
+      p.shown = want;
+    }
+  } catch (e) { console.warn(e); }
+  p.loading = false;
+  if (want !== version) refresh(p);
+}
+function addPage() {
+  const el = document.createElement("div");
+  el.className = "page";
+  const p = { el };
+  el.page = p;
+  el.onclick = e => {
+    const b = el.getBoundingClientRect();
+    const x = (e.clientX - b.left) / b.width * p.w, y = (e.clientY - b.top) / b.height * p.h;
+    fetch(`jump?n=${pages.indexOf(p) + 1}&x=${x.toFixed(2)}&y=${y.toFixed(2)}`);
+  };
+  root.append(el); pages.push(p); seen.observe(el);
+}
+function status(text, error) { bar.textContent = text; bar.classList.toggle("error", !!error); }
+
+const events = new EventSource("events");
+events.addEventListener("ready", e => {
+  const d = JSON.parse(e.data);
+  version = d.version;
+  while (pages.length < d.pages.length) addPage();
+  while (pages.length > d.pages.length) { const p = pages.pop(); seen.unobserve(p.el); p.el.remove(); }
+  d.pages.forEach(([w, h], i) => { pages[i].w = w; pages[i].h = h; });
+  layout(); pages.forEach(refresh);
+  status(`${d.ms} ms`);
+});
+events.addEventListener("failed", e => {
+  const d = JSON.parse(e.data)[0];
+  status(`${d.file.split("/").pop()}:${d.line}: ${d.message}`, true);
+});
+events.addEventListener("scroll", e => {
+  const d = JSON.parse(e.data), p = pages[d.page - 1];
+  if (!p) return;
+  const b = p.el.getBoundingClientRect(), k = b.height / p.h, y = b.top + d.y * k;
+  if (y < innerHeight * .15 || y > innerHeight * .85) scrollBy({ top: y - innerHeight * .4, behavior: "smooth" });
+  const m = document.createElement("div");
+  m.className = "mark";
+  m.style.top = (d.y - d.h) * k + "px"; m.style.height = Math.max(d.h, 8) * k + "px";
+  m.onanimationend = () => m.remove();
+  p.el.append(m);
+});
+events.addEventListener("stop", () => { events.close(); status("Preview stopped"); });
+events.onerror = () => status("Disconnected from Neovim", true);
+addEventListener("resize", layout);
+addEventListener("keydown", e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "+" || e.key === "=") zoom *= 1.15;
+  else if (e.key === "-") zoom /= 1.15;
+  else if (e.key === "0") zoom = 1;
+  else return;
+  layout();
+});
+</script></body></html>

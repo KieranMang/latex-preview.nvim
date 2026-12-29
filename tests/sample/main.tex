@@ -1,0 +1,20 @@
+\documentclass{article}
+\usepackage{amsmath,amssymb,tikz,hyperref}
+\input{macros}
+\title{Live preview sample}
+\author{}
+\begin{document}
+\maketitle
+\section{First}\label{sec:first}
+The quick brown fox jumps over the lazy dog, and then the same quick animal wanders off to consider whether zebras would have been a better choice of subject.
+\begin{equation}\label{eq:one}
+  \int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}, \qquad x \in \R
+\end{equation}
+See section~\ref{sec:second}, equation~\eqref{eq:one} and \cite{knuth}.
+\input{./dot}
+\input{../parent}
+\newpage
+\input{chapters/second}
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}
