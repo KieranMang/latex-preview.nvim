@@ -4,14 +4,21 @@ Typst-style live preview for LaTeX in Neovim: updates as you type, without savin
 
 Needs Neovim 0.10+, a TeX distribution (`pdflatex`, `synctex`) and poppler (`pdftocairo`, `pdftotext`, `pdfinfo`).
 
+## Install
+
+With [lazy.nvim](https://github.com/folke/lazy.nvim):
+
 ```lua
-return {
-  "KieranMang/latex-preview.nvim",
-  ft = "tex",
-  cmd = "LatexPreview",
-  opts = { open_cmd = "open -a Firefox %s" },
-}
+{ "KieranMang/latex-preview.nvim", ft = "tex", opts = {} }
 ```
+
+Any other plugin manager works too; calling `require("latex-preview").setup({})` is optional.
+
+Poppler: `brew install poppler` on macOS, `apt install poppler-utils` on Debian and Ubuntu.
+
+## Use
+
+Open a `.tex` file and run `:LatexPreview`.
 
 | Command | Action |
 | --- | --- |
@@ -21,7 +28,22 @@ return {
 | `:LatexPreviewFollowToggle` | Follow the cursor as it moves |
 
 Click the preview to jump to the source. `+`, `-` and `0` zoom.
-Options and defaults are at the top of `lua/latex-preview/init.lua`.
+
+## Options
+
+The defaults:
+
+```lua
+opts = {
+  engine = "pdflatex",        -- overridden by "% !TEX program = ..." or use of fontspec
+  debounce = 150,             -- ms of quiet before compiling
+  timeout = 60000,            -- ms before a build is killed
+  follow_cursor = false,      -- scroll the preview as the cursor moves
+  precompile_preamble = true, -- much faster; pdflatex only
+  shell_escape = false,       -- lets documents run programs (minted needs it)
+  open_cmd = nil,             -- e.g. "firefox %s"; default browser if nil
+}
+```
 
 ## How it works
 
@@ -41,3 +63,7 @@ stay up and the error is shown in the page and as a diagnostic.
 ## Test
 
     nvim --clean --headless -u NONE -l tests/run.lua [core|biblatex|lualatex]
+
+## License
+
+MIT
