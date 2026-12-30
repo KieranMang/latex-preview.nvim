@@ -1,4 +1,4 @@
--- nvim --clean --headless -u NONE -l tests/run.lua [core|biblatex|lualatex]
+-- nvim --clean --headless -u NONE -l tests/run.lua [core|biblatex|lualatex|fast]
 -- Run from the plugin root. The parts are independent and can run in parallel.
 vim.opt.rtp:prepend(vim.fn.getcwd())
 vim.o.swapfile = false
@@ -615,6 +615,93 @@ if want("fast") then
   check("short doc aux change settles refs", stxt:find("See 2.", 1, true) ~= nil and not stxt:find("??", 1, true))
   P.stop()
   vim.wait(100)
+
+  -- 12. Virtual fonts (Times, Libertine) survive edits, and unknown font files fall back.
+  local function small(name, pre, body)
+    local d = vim.fn.tempname() .. "_" .. name
+    vim.fn.mkdir(d, "p")
+    local l = { "\\documentclass{article}" }
+    vim.list_extend(l, pre)
+    l[#l + 1] = "\\begin{document}"
+    vim.list_extend(l, body)
+    l[#l + 1] = "\\end{document}"
+    vim.fn.writefile(l, d .. "/main.tex")
+    vim.cmd.edit(vim.fn.fnameescape(d .. "/main.tex"))
+    P.start()
+    s = P._session()
+    idle(s)
+    vim.wait(400)
+    return d, #l - 1
+  end
+  local function type_line(l, text)
+    local v = s.ready.version
+    vim.api.nvim_buf_set_lines(0, l - 1, l, false, { text })
+    vim.api.nvim_exec_autocmds("TextChangedI", { buffer = 0 })
+    vim.wait(15000, function() return s.errors or s.ready.version > v end, 5)
+    idle(s)
+    return not s.errors and s.ready.version > v
+  end
+  for name, pre in pairs({
+    times = { "\\usepackage{mathptmx}", "\\usepackage[T1]{fontenc}" },
+    libertine = { "\\usepackage[T1]{fontenc}", "\\usepackage{libertine}" },
+  }) do
+    local d, l = small(name, pre, { "Hello wombat." })
+    check(name .. " edit works", type_line(l, "Edited \\textbf{bold} quokka.") and pdftext(s):find("quokka", 1, true) ~= nil,
+      s.errors and s.errors[1].message)
+    check(name .. " keeps the fast path", not s.compiler.no_fast_dbs)
+    if name == "times" then
+      -- Maths fonts first used after the first build must not be replaced by Computer Modern.
+      local function fonts() return vim.fn.system({ "pdffonts", s.ready.pdf }) end
+      check("new maths fonts are not substituted", type_line(l, "Maths $x^2$ bilby.") and not fonts():find("CMMI", 1, true),
+        fonts():match("CMMI%d+"))
+      local cc, saved = s.compiler, {}
+      cc.no_fast_dbs = false
+      for dir in pairs(cc.tex_dirs) do
+        if dir:find("/psnfss", 1, true) then saved[dir] = true; cc.tex_dirs[dir] = nil end
+      end
+      cc._tex_dirs_str = nil
+      cc:kill_pool()
+      check("substituted font falls back", type_line(l, "Maths $y^3$ potoroo.") and cc.no_fast_dbs == true and not fonts():find("CMMI", 1, true))
+      cc.no_fast_dbs = false
+      for dir in pairs(saved) do cc.tex_dirs[dir] = true end
+      for dir in pairs(s.compiler.tex_dirs) do
+        if dir:find("/fonts/vf/", 1, true) then s.compiler.tex_dirs[dir] = nil end
+      end
+      s.compiler._tex_dirs_str = nil
+      s.compiler:kill_pool()
+      check("unknown font file falls back", type_line(l, "Fallback numbat.") and s.compiler.no_fast_dbs == true
+        and pdftext(s):find("numbat", 1, true) ~= nil)
+    end
+    P.stop()
+    vim.fn.delete(d, "rf")
+  end
+
+  -- 13. A float at the start of the body must not move the text (raw and mylatexformat formats).
+  local function layout(pdf)
+    return (vim.fn.system({ "pdftotext", "-bbox", pdf, "-" }):gsub("<title>.-</title>", ""):gsub("<meta.->", ""))
+  end
+  local float = { "\\begin{figure}[b]\\centering\\rule{3cm}{2cm}\\caption{C}\\end{figure}", "", "Hello wombat." }
+  for _, kind in ipairs({ "raw", "mylatexformat" }) do
+    -- Preambles that cannot be dumped directly use mylatexformat; force that here.
+    local d, l = small("float_" .. kind, {}, float)
+    if kind == "mylatexformat" then
+      local C, run = s.compiler, s.compiler.run_tracked
+      C.fmt = nil
+      C.run_tracked = function(self, cmd, o)
+        if vim.tbl_contains(cmd, "-ini") and not vim.tbl_contains(cmd, "mylatexformat.ltx") then return { code = 1 } end
+        return run(self, cmd, o)
+      end
+      C:kill_pool()
+    end
+    local ok = type_line(l, "Edited quokka.")
+    vim.fn.mkdir(d .. "/ref")
+    vim.fn.writefile(vim.api.nvim_buf_get_lines(0, 0, -1, false), d .. "/ref/main.tex")
+    vim.system({ "pdflatex", "-interaction=batchmode", "main.tex" }, { cwd = d .. "/ref" }):wait(30000)
+    check("leading float layout matches stock (" .. kind .. ")",
+      ok and s.compiler.fmt.kind == kind and layout(s.ready.pdf) == layout(d .. "/ref/main.pdf"), s.compiler.fmt and s.compiler.fmt.kind)
+    P.stop()
+    vim.fn.delete(d, "rf")
+  end
 
   vim.fn.delete(sdir, "rf")
   vim.fn.delete(fdir, "rf")

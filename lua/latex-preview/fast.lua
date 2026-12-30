@@ -598,8 +598,8 @@ function F.write_fast_map(dir, fonts, pfb_paths, include_sys_fonts)
     if next(enc_by_pfb) then
       local no_lines = {}
       for _, line in ipairs(out) do
-        -- Only unembed clean single-PFB lines without PostScript transforms ("...") or .ttf/.otf.
-        local pfb = (not line:find('"', 1, true)) and (not line:find("<<", 1, true)) and line:match("<([^%s]+%.pfb)")
+        -- Only unembed clean single-PFB lines without PostScript transforms ("..."), an encoding or .ttf/.otf.
+        local pfb = (not line:find('"', 1, true)) and (not line:find(".enc", 1, true)) and (not line:find("<<", 1, true)) and line:match("<([^%s]+%.pfb)")
         local info = pfb and enc_by_pfb[pfb]
         if info then
           local tfm, ps = line:match("^(%S+)%s+(%S+)")
@@ -660,8 +660,14 @@ end
 function F.has_missing_file_err(stdout)
   if not stdout then return false end
   return stdout:find("I can't find file", 1, true) ~= nil
+    or stdout:find("!pdfTeX error:", 1, true) ~= nil -- fatal, e.g. a font file outside the known directories
     or stdout:find("not found.", 1, true) ~= nil
     or stdout:find("Font ", 1, true) ~= nil and stdout:find("not loadable", 1, true) ~= nil
+end
+
+-- LaTeX replaces a font silently when it cannot find its .fd file.
+function F.has_undefined_shape(stdout)
+  return stdout ~= nil and stdout:find("LaTeX Font Warning: Font shape [^\n]- undefined") ~= nil
 end
 
 -- Extract system TeX Live directories from a -recorder .fls file (excluding build/project dirs).

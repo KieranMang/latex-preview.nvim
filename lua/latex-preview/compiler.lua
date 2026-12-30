@@ -267,6 +267,7 @@ function C:env_overrides(tool, map_mode, use_fast_dbs)
       TEXFORMATS = self.dir,
       TEXINPUTS = self.dir .. ":" .. self.root .. ":" .. dl,
       TFMFONTS = dl,
+      VFFONTS = dl,
       T1FONTS = dl,
       ENCFONTS = (use_noemb and (self.noemb_map_dir .. ":") or "") .. dl,
       TEXFONTMAPS = (map_dir and (map_dir .. ":") or "") .. dl,
@@ -306,6 +307,10 @@ function C:run_tracked(cmd, opts)
   return run(cmd, opts, function(h) self.active_proc = h end)
 end
 
+-- \dump leaves an empty box and a \vfill in LaTeX's \@holdpg, which the first
+-- float would release onto the page. Void it whenever the format is loaded.
+local CLEAR_HELD_PAGE = [[\everyjob\expandafter{\the\everyjob\global\setbox\csname @holdpg\endcsname\box\csname voidb@x\endcsname}]]
+
 -- Dump the preamble to a .fmt so that packages are not reloaded on every edit.
 function C:format(text, engine, parsed_in, diff_line)
   if not self.opts.precompile_preamble or engine ~= "pdflatex" then return nil end
@@ -319,7 +324,7 @@ function C:format(text, engine, parsed_in, diff_line)
   local parsed = parsed_in or self:get_parsed(text)
   local preamble = parsed.preamble
   if not preamble then return nil end
-  local hash = vim.fn.sha256(preamble)
+  local hash = vim.fn.sha256(CLEAR_HELD_PAGE .. preamble) -- also retires formats dumped without it
   if f and f.hash == hash then
     local fresh = true
     for path, s in pairs(f.deps) do
@@ -338,7 +343,7 @@ function C:format(text, engine, parsed_in, diff_line)
   self.bad_splits = {}
 
   local pre_path = self.dir .. "/lp_preamble.tex"
-  write(pre_path, preamble .. "\n\\dump\n")
+  write(pre_path, preamble .. "\n" .. CLEAR_HELD_PAGE .. "\n\\dump\n")
   local pre_arg = pre_path:find("%s") and ('"' .. pre_path .. '"') or pre_path
   local r = self:run_tracked({
     "pdflatex", "-ini", "-interaction=nonstopmode", "-halt-on-error", "-recorder",
@@ -351,7 +356,7 @@ function C:format(text, engine, parsed_in, diff_line)
     -- Fallback to mylatexformat.ltx for preambles that rely on its hooks.
     r = self:run_tracked({
       "pdflatex", "-ini", "-interaction=nonstopmode", "-halt-on-error", "-recorder",
-      "-output-directory=" .. self.dir, "-jobname=latexpreview", "&pdflatex", "mylatexformat.ltx",
+      "-output-directory=" .. self.dir, "-jobname=latexpreview", "&pdflatex", CLEAR_HELD_PAGE .. "\\input", "mylatexformat.ltx",
       self.dir .. "/" .. self.name,
     }, self:sysopts())
     kind = "mylatexformat"
@@ -1285,7 +1290,8 @@ function C:compile_fast(text, t0, parsed, diff_line_in)
   end
 
   -- Check for missing system file under filtered TEXMFDBS; fall back cleanly.
-  if r.code ~= 0 and w.fast_dbs and Fast.has_missing_file_err(r.stdout) and not self.no_fast_dbs then
+  if w.fast_dbs and not self.no_fast_dbs and ((r.code ~= 0 and Fast.has_missing_file_err(r.stdout))
+    or Fast.has_undefined_shape(r.stdout) or Fast.has_undefined_shape(r.warm_stdout)) then
     self.no_fast_dbs = true
     self:kill_pool()
     Fast.remove_dir(w.wdir)
@@ -1458,7 +1464,7 @@ function C:compile_full(text, t0, is_settle)
       return
     end
 
-    if r.code ~= 0 and use_fast_dbs and Fast.has_missing_file_err(r.stdout) then
+    if use_fast_dbs and ((r.code ~= 0 and Fast.has_missing_file_err(r.stdout)) or Fast.has_undefined_shape(r.stdout)) then
       self.no_fast_dbs = true
       use_fast_dbs = false
       self:kill_pool()
@@ -1552,7 +1558,9 @@ function C:compile_full(text, t0, is_settle)
           local tboxes = Fast.parse_tikz_boxes(r.stdout)
           if next(tboxes) then self.tikz_boxes = tboxes end
         end
-        self:update_fast_map(read(self:path("log")) or r.stdout, read(self:path("fls")))
+        -- The preamble's own .fls matters too: packages keep .fd files next to their .sty.
+        self:update_fast_map(read(self:path("log")) or r.stdout,
+          (read(self:path("fls")) or "") .. "\n" .. (use_raw and read(self.dir .. "/latexpreview.fls") or ""))
       end
       if old_aux_hash and old_aux_hash ~= new_aux_hash then
         self:kill_pool()
