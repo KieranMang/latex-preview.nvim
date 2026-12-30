@@ -13,7 +13,7 @@
   .flash { position: absolute; background: #ff9800a0; border-radius: 3px; pointer-events: none; animation: fade .7s forwards; }
   @keyframes fade { 40% { opacity: 1 } to { opacity: 0 } }
   #bar { position: fixed; right: 12px; bottom: 12px; max-width: 80vw; padding: 5px 10px; border-radius: 5px;
-         background: #222d; color: #ddd; white-space: pre-wrap; }
+         background: #222d; color: #ddd; white-space: pre-wrap; transform-origin: calc(100% + 12px) calc(100% + 12px); }
   #bar.error { background: #8f1d1d; color: #fff; }
 </style></head><body>
 <div id="pages"></div><div id="bar" role="status">Compiling…</div>
@@ -146,6 +146,14 @@ events.addEventListener("dark", e => {
 events.addEventListener("stop", () => { events.close(); status("Preview stopped"); });
 events.onerror = () => status("Disconnected from Neovim", true);
 addEventListener("resize", layout);
+// Pinch zoom magnifies fixed elements and moves them out of view. Undo both for the status bar.
+const view = window.visualViewport;
+function pinBar() {
+  const box = document.documentElement;
+  const x = view.offsetLeft + view.width - box.clientWidth, y = view.offsetTop + view.height - box.clientHeight;
+  bar.style.transform = view.scale > 1.001 ? `translate(${x}px, ${y}px) scale(${1 / view.scale})` : "";
+}
+if (view) for (const type of ["resize", "scroll"]) view.addEventListener(type, pinBar);
 addEventListener("keydown", e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "+" || e.key === "=") zoom *= 1.15;
