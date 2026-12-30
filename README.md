@@ -2,6 +2,27 @@
 
 Fully vibe-coded Typst-style live preview for LaTeX in Neovim: updates as you type, without saving.
 
+![Typing in Neovim while the preview updates after each key](assets/typing.gif)
+
+*Editing page 40 of a 60-page document, recorded at real speed. The time in the corner is the compile time.*
+
+## Speed
+
+| Document | From key press to updated page | `latexmk` build after the same edit |
+| --- | --- | --- |
+| 2 pages | 45 ms | 378 ms |
+| 61 pages | 76 ms | 433 ms |
+
+These are single key presses about a second apart. Steady typing is faster: in the demo above, updates compile in about
+16 ms.
+
+Medians on an Apple M2 with TeX Live 2023 and pdfLaTeX, for text and maths without images. The `latexmk` times do not
+include saving the file or reloading a PDF viewer. The first build, and the first use of a new font, take longer.
+
+Click a word to jump to it in the source:
+
+![Clicking words in the preview moves the cursor in Neovim](assets/click.gif)
+
 ## Requirements
 
 - Neovim 0.10 or newer
