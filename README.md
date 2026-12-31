@@ -108,7 +108,14 @@ Open a `.tex` file and run `:LatexPreview`.
 Click a word in the preview to jump to it in the source. The word flashes briefly in both places; change the color in
 Neovim with the `LatexPreviewFlash` highlight group.
 
-In the browser, `+` and `-` zoom, and `0` resets it. Press `d` for dark mode.
+In the browser, pinch or press `+` and `-` to zoom, and `0` to reset it. Press `d` for dark mode.
+
+The preview reopens each document at the page and zoom you left it at. In an app window, which has no tabs or address
+bar, it also reopens in the same place on the screen. This works in Chrome, Edge and Brave. On macOS:
+
+```lua
+open_cmd = 'open -na "Google Chrome" --args --app=%s'
+```
 
 The box in the bottom right corner shows the compile time, or the error if a build fails. To hide errors but keep the
 time, turn warnings off; to hide everything, turn the status box off. Errors still appear in Neovim as diagnostics.

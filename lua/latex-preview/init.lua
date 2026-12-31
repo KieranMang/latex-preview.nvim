@@ -45,6 +45,39 @@ local function open_browser(url)
   vim.system({ "sh", "-c", (c:gsub("%%s", function() return vim.fn.shellescape(url) end)) }, { detach = true })
 end
 
+-- Positions the browser cannot keep itself, because the address changes every time:
+-- the page, scroll and zoom of each document, and the place of the app window.
+local VIEW, WINDOW = { "page", "x", "y", "zoom" }, { "x", "y", "w", "h" }
+
+local function window_file() return vim.fn.stdpath("cache") .. "/latex-preview/window.json" end
+
+local function numbers(t, keys)
+  local out = {}
+  for _, k in ipairs(keys) do
+    out[k] = tonumber(t[k])
+    if not out[k] or out[k] ~= out[k] or math.abs(out[k]) > 1e6 then return nil end
+  end
+  return out
+end
+
+local function load_position(path, keys)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local ok, v = pcall(vim.json.decode, f:read("*a"))
+  f:close()
+  return ok and type(v) == "table" and numbers(v, keys) or nil
+end
+
+local function save_position(path, keys, args)
+  local v = numbers(args, keys)
+  local f = v and io.open(path, "wb")
+  if f then
+    f:write(vim.json.encode(v))
+    f:close()
+  end
+  return v
+end
+
 local function show_errors(errs)
   vim.diagnostic.reset(ns)
   local by_buf = {}
@@ -310,11 +343,16 @@ function M.start()
       s.server:broadcast("failed", errs)
     end,
   })
+  s.view = load_position(s.compiler.dir .. "/view.json", VIEW)
+  s.last_page = s.view and s.view.page
   s.renderer = Renderer.new(s.compiler.dir, s.compiler.fonts_conf)
   s.server = Server.new(function(path, args, reply)
     if path == "connected" then
       reply("dark", { on = s.dark })
       reply("display", { status = s.status, warnings = s.warnings })
+      local window = load_position(window_file(), WINDOW)
+      if window then reply("window", window) end
+      if s.view then reply("view", s.view) end
       if s.ready then reply("ready", { version = s.ready.version, pages = s.ready.pages, ms = s.ready.ms }) end
       if s.errors then reply("failed", s.errors) end
     elseif path == "" then
@@ -332,6 +370,12 @@ function M.start()
     elseif path == "dark" then
       reply(200, "text/plain", "ok")
       M.toggle_dark()
+    elseif path == "view" then
+      s.view = save_position(s.compiler.dir .. "/view.json", VIEW, args) or s.view
+      reply(200, "text/plain", "ok")
+    elseif path == "window" then
+      save_position(window_file(), WINDOW, args)
+      reply(200, "text/plain", "ok")
     elseif path == "jump" then
       reply(200, "text/plain", "ok")
       jump(s, args)

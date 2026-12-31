@@ -30,6 +30,74 @@ function layout() {
     p.el.style.height = p.h * scale + "px";
   }
 }
+// Where the top left corner of the window is: a page, and fractions of its size.
+function position() {
+  for (const [i, p] of pages.entries()) {
+    const b = p.el.getBoundingClientRect();
+    if (b.bottom > 0 || i === pages.length - 1) return { page: i + 1, x: -b.left / b.width, y: -b.top / b.height, zoom };
+  }
+}
+function goTo(v) {
+  zoom = v.zoom;
+  layout();
+  const p = pages[Math.min(v.page, pages.length) - 1];
+  if (!p) return;
+  const b = p.el.getBoundingClientRect();
+  scrollBy(b.left + v.x * b.width, b.top + v.y * b.height);
+}
+// Neovim remembers the position, because the address changes every time.
+history.scrollRestoration = "manual";
+let saved = null, placed = false, viewTimer;
+function sendView() {
+  clearTimeout(viewTimer);
+  viewTimer = null;
+  const v = placed && position();
+  if (v) fetch(`view?page=${v.page}&x=${v.x.toFixed(5)}&y=${v.y.toFixed(5)}&zoom=${v.zoom.toFixed(4)}`, { keepalive: true }).catch(() => {});
+}
+function viewChanged() { if (placed) { clearTimeout(viewTimer); viewTimer = setTimeout(sendView, 300); } }
+addEventListener("scroll", viewChanged);
+addEventListener("pagehide", () => { if (viewTimer) sendView(); checkWindow(); });
+
+// A window opened with --app can move itself; a normal tab cannot. Moving it by hand fires no event, so look now and then.
+let windowSeen = null, windowPlaced = false;
+const windowNow = () => `x=${screenX}&y=${screenY}&w=${outerWidth}&h=${outerHeight}`;
+function checkWindow() {
+  const now = windowNow();
+  if (windowSeen === null || now === windowSeen || !matchMedia("(display-mode: standalone)").matches) return;
+  windowSeen = now;
+  fetch("window?" + now, { keepalive: true }).catch(() => {});
+}
+function placeWindow(d) {
+  if (windowPlaced || windowSeen !== null || !matchMedia("(display-mode: standalone)").matches) return;
+  windowPlaced = true;
+  resizeTo(d.w, d.h);
+  window.moveTo(d.x, d.y);
+  // The browser may have to adjust this, for example after a monitor is unplugged. Only save what the user changes.
+  setTimeout(() => { windowSeen = windowNow(); }, 300);
+}
+setTimeout(() => { if (!windowPlaced) windowSeen = ""; }, 1000);
+setInterval(() => { if (!document.hidden) checkWindow(); }, 1000);
+
+// Zoom while keeping the point at (cx, cy) in place.
+function setZoom(z, cx = innerWidth / 2, cy = innerHeight / 2) {
+  const p = pages.find(p => p.el.getBoundingClientRect().bottom > cy) || pages[pages.length - 1];
+  zoom = Math.min(Math.max(z, .2), 10);
+  if (!p) return;
+  const a = p.el.getBoundingClientRect(), x = (cx - a.left) / a.width, y = (cy - a.top) / a.height;
+  layout();
+  const b = p.el.getBoundingClientRect();
+  scrollBy(b.left + x * b.width - cx, b.top + y * b.height - cy);
+  viewChanged();
+}
+// Browsers report a trackpad pinch as a wheel event with ctrlKey set.
+let pinch = 0;
+addEventListener("wheel", e => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  if (!pinch) requestAnimationFrame(() => { setZoom(zoom * Math.exp(-pinch * .01), e.clientX, e.clientY); pinch = 0; });
+  pinch += Math.min(Math.max(e.deltaY, -30), 30) || 1e-9;
+}, { passive: false });
+
 // Only pages near the viewport are rendered. The old image stays until the new
 // one has decoded, so updates do not flash.
 const seen = new IntersectionObserver(es => {
@@ -95,6 +163,10 @@ events.addEventListener("ready", e => {
   d.pages.forEach(([w, h], i) => { pages[i].w = w; pages[i].h = h; });
   const pushed = new Set(d.pushed || []);
   layout();
+  if (!placed) {
+    if (saved) goTo(saved);
+    placed = true;
+  }
   pages.forEach((p, i) => {
     if (p.pushTimer) { clearTimeout(p.pushTimer); p.pushTimer = null; }
     if (p.near && pushed.has(i + 1)) {
@@ -153,6 +225,8 @@ events.addEventListener("flash", e => {
 events.addEventListener("dark", e => {
   document.documentElement.classList.toggle("dark", JSON.parse(e.data).on);
 });
+events.addEventListener("window", e => placeWindow(JSON.parse(e.data)));
+events.addEventListener("view", e => { saved = JSON.parse(e.data); });
 events.addEventListener("display", e => {
   const d = JSON.parse(e.data);
   document.documentElement.classList.toggle("no-status", !d.status);
@@ -161,8 +235,9 @@ events.addEventListener("display", e => {
 });
 events.addEventListener("stop", () => { events.close(); status("Preview stopped"); });
 events.onerror = () => status("Disconnected from Neovim", true);
-addEventListener("resize", layout);
-// Pinch zoom magnifies fixed elements and moves them out of view. Undo both for the status bar.
+addEventListener("resize", () => { const v = position(); if (v) goTo(v); });
+// The browser's own pinch zoom, where it still applies, magnifies fixed elements
+// and moves them out of view. Undo both for the status bar.
 const view = window.visualViewport;
 function pinBar() {
   const box = document.documentElement;
@@ -172,11 +247,9 @@ function pinBar() {
 if (view) for (const type of ["resize", "scroll"]) view.addEventListener(type, pinBar);
 addEventListener("keydown", e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === "+" || e.key === "=") zoom *= 1.15;
-  else if (e.key === "-") zoom /= 1.15;
-  else if (e.key === "0") zoom = 1;
+  if (e.key === "+" || e.key === "=") setZoom(zoom * 1.15);
+  else if (e.key === "-") setZoom(zoom / 1.15);
+  else if (e.key === "0") setZoom(1);
   else if (e.key === "d") return void fetch("dark").catch(() => {});
-  else return;
-  layout();
 });
 </script></body></html>

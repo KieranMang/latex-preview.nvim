@@ -117,12 +117,24 @@ vim.cmd("LatexPreviewDarkToggle")
 check("dark toggle command, kept on reload", aget(s.server.url):find('class="dark"', 1, true) ~= nil)
 aget(s.server.url .. "dark")
 check("d key switches the same setting", s.dark == false and not aget(s.server.url):find('class="dark"', 1, true))
+aget(s.server.url .. "view?page=2&x=0.1&y=0.25&zoom=1.5")
+aget(s.server.url .. "view?page=2&x=0.1&y=oops&zoom=9")
+aget(s.server.url .. "window?x=-300&y=40&w=640&h=520")
+aget(s.server.url .. "window?x=1&y=2&w=3")
 check("wrong token refused", aget(("http://127.0.0.1:%d/nope/"):format(s.server.port)):match("404$") ~= nil)
 check("wrong host refused", aget((s.server.url:gsub("127.0.0.1", "localhost"))):match("404$") ~= nil)
 P.stop()
 check("stops", P._session() == nil)
 P.config.dark_mode = true
 P.start()
+check("position remembered, bad values ignored", vim.deep_equal(P._session().view, { page = 2, x = 0.1, y = 0.25, zoom = 1.5 }),
+  vim.inspect(P._session().view))
+w = nil
+vim.system({ "sh", "-c", 'curl -s -N -m 1 "$0"', P._session().server.url .. "events" }, {}, function(o) w = o.stdout end)
+vim.wait(4000, function() return w ~= nil end, 10)
+local sent = vim.json.decode((w or ""):match("event: window\ndata: ([^\n]+)") or "{}")
+check("window position sent to the page", vim.deep_equal(sent, { x = -300, y = 40, w = 640, h = 520 }), w and vim.inspect(sent))
+w = nil
 check("dark_mode option", aget(P._session().server.url):find('class="dark"', 1, true) ~= nil)
 local shown
 local function watch()
