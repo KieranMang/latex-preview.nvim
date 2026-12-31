@@ -102,11 +102,16 @@ Open a `.tex` file and run `:LatexPreview`.
 | `:LatexPreviewSync` | Scroll the preview to the cursor |
 | `:LatexPreviewFollowToggle` | Follow the cursor as it moves |
 | `:LatexPreviewDarkToggle` | Switch dark mode on or off |
+| `:LatexPreviewWarningsToggle` | Show or hide LaTeX errors in the corner of the preview |
+| `:LatexPreviewStatusToggle` | Show or hide the whole box in the corner |
 
 Click a word in the preview to jump to it in the source. The word flashes briefly in both places; change the color in
 Neovim with the `LatexPreviewFlash` highlight group.
 
 In the browser, `+` and `-` zoom, and `0` resets it. Press `d` for dark mode.
+
+The box in the bottom right corner shows the compile time, or the error if a build fails. To hide errors but keep the
+time, turn warnings off; to hide everything, turn the status box off. Errors still appear in Neovim as diagnostics.
 
 ## Options
 
@@ -119,6 +124,8 @@ require("latex-preview").setup({
   precompile_preamble = true, -- much faster; pdflatex only
   shell_escape = false,       -- lets documents run programs (minted needs it)
   dark_mode = false,          -- start with dark pages; press d in the browser to switch
+  show_status = true,         -- the box in the bottom right corner of the preview
+  show_warnings = true,       -- LaTeX errors in that box; Neovim diagnostics are not affected
   open_cmd = nil,             -- e.g. "firefox %s"; default browser if nil
 })
 ```

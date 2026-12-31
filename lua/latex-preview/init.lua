@@ -11,6 +11,8 @@ M.config = {
   precompile_preamble = true, -- much faster; pdflatex only
   shell_escape = false,       -- lets documents run programs (minted needs it)
   dark_mode = false,          -- start with dark pages; press d in the browser to switch
+  show_status = true,         -- the box in the bottom right corner of the preview
+  show_warnings = true,       -- LaTeX errors in that box; Neovim diagnostics are not affected
   open_cmd = nil,             -- e.g. "open -a Firefox %s"; default browser if nil
 }
 
@@ -268,6 +270,8 @@ function M.start()
   local s = {
     follow = M.config.follow_cursor,
     dark = M.config.dark_mode,
+    status = M.config.show_status,
+    warnings = M.config.show_warnings,
     timer = vim.uv.new_timer(),
     follow_timer = vim.uv.new_timer(),
     svg_by_source = {},
@@ -310,13 +314,18 @@ function M.start()
   s.server = Server.new(function(path, args, reply)
     if path == "connected" then
       reply("dark", { on = s.dark })
+      reply("display", { status = s.status, warnings = s.warnings })
       if s.ready then reply("ready", { version = s.ready.version, pages = s.ready.pages, ms = s.ready.ms }) end
       if s.errors then reply("failed", s.errors) end
     elseif path == "" then
       local f = assert(io.open(vim.api.nvim_get_runtime_file("lua/latex-preview/page.html", false)[1], "rb"))
       local html = f:read("*a")
       f:close()
-      if s.dark then html = html:gsub("<html ", '<html class="dark" ', 1) end
+      -- Set these before the first paint, so that nothing flashes.
+      local class = {}
+      if s.dark then class[#class + 1] = "dark" end
+      if not s.status then class[#class + 1] = "no-status" end
+      if #class > 0 then html = html:gsub("<html ", ('<html class="%s" '):format(table.concat(class, " ")), 1) end
       reply(200, "text/html; charset=utf-8", html)
     elseif path == "page" then
       serve_page(s, args, reply)
@@ -404,6 +413,16 @@ function M.toggle_dark()
   session.dark = not session.dark
   session.server:broadcast("dark", { on = session.dark })
 end
+
+local function toggle_display(key, label)
+  if not session then return warn("preview is not running") end
+  session[key] = not session[key]
+  session.server:broadcast("display", { status = session.status, warnings = session.warnings })
+  vim.notify(("latex-preview: %s %s"):format(label, session[key] and "on" or "off"))
+end
+
+function M.toggle_status() toggle_display("status", "status box") end
+function M.toggle_warnings() toggle_display("warnings", "warnings in the preview") end
 
 function M._session() return session end
 

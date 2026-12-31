@@ -15,6 +15,7 @@
   #bar { position: fixed; right: 12px; bottom: 12px; max-width: 80vw; padding: 5px 10px; border-radius: 5px;
          background: #222d; color: #ddd; white-space: pre-wrap; transform-origin: calc(100% + 12px) calc(100% + 12px); }
   #bar.error { background: #8f1d1d; color: #fff; }
+  #bar:empty, .no-status #bar { display: none; }
 </style></head><body>
 <div id="pages"></div><div id="bar" role="status">Compiling…</div>
 <script>
@@ -76,7 +77,14 @@ function addPage() {
   };
   root.append(el); pages.push(p); seen.observe(el);
 }
-function status(text, error) { bar.textContent = text; bar.classList.toggle("error", !!error); }
+// The last LaTeX error is kept apart from the rest, so that it can be hidden and shown again.
+let note = bar.textContent, lost = false, problem = "", warnings = true;
+function showBar() {
+  const failed = problem && warnings && !lost;
+  bar.textContent = failed ? problem : note;
+  bar.classList.toggle("error", !!failed || lost);
+}
+function status(text, disconnected) { note = text; lost = !!disconnected; problem = ""; showBar(); }
 
 const events = new EventSource("events");
 events.addEventListener("ready", e => {
@@ -100,7 +108,7 @@ events.addEventListener("ready", e => {
       refresh(p);
     }
   });
-  if (!d.settle || bar.classList.contains("error") || bar.textContent === "Compiling…") {
+  if (!d.settle || problem || lost || !note || note === "Compiling…") {
     status(`${d.ms} ms`);
   }
 });
@@ -116,7 +124,9 @@ events.addEventListener("page", e => {
 });
 events.addEventListener("failed", e => {
   const d = JSON.parse(e.data)[0];
-  status(`${d.file.split("/").pop()}:${d.line}: ${d.message}`, true);
+  problem = `${d.file.split("/").pop()}:${d.line}: ${d.message}`;
+  if (note === "Compiling…") note = "";
+  showBar();
 });
 events.addEventListener("scroll", e => {
   const d = JSON.parse(e.data), p = pages[d.page - 1];
@@ -142,6 +152,12 @@ events.addEventListener("flash", e => {
 });
 events.addEventListener("dark", e => {
   document.documentElement.classList.toggle("dark", JSON.parse(e.data).on);
+});
+events.addEventListener("display", e => {
+  const d = JSON.parse(e.data);
+  document.documentElement.classList.toggle("no-status", !d.status);
+  warnings = d.warnings;
+  showBar();
 });
 events.addEventListener("stop", () => { events.close(); status("Preview stopped"); });
 events.onerror = () => status("Disconnected from Neovim", true);

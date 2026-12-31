@@ -124,6 +124,25 @@ check("stops", P._session() == nil)
 P.config.dark_mode = true
 P.start()
 check("dark_mode option", aget(P._session().server.url):find('class="dark"', 1, true) ~= nil)
+local shown
+local function watch()
+  s = P._session()
+  local bc = s.server.broadcast
+  s.server.broadcast = function(self, ev, data) if ev == "display" then shown = data end return bc(self, ev, data) end
+end
+watch()
+P.toggle_status()
+check("status toggle, kept on reload", shown and shown.status == false and shown.warnings == true
+  and aget(s.server.url):find('class="dark no-status"', 1, true) ~= nil)
+P.toggle_status()
+P.toggle_warnings()
+check("warnings toggle", shown.status == true and shown.warnings == false
+  and not aget(s.server.url):find('class="dark no-status"', 1, true))
+P.stop()
+P.config.dark_mode, P.config.show_status, P.config.show_warnings = false, false, false
+P.start()
+s = P._session()
+check("show_status and show_warnings options", s.warnings == false and aget(s.server.url):find('class="no-status"', 1, true) ~= nil)
 P.stop()
 end
 
